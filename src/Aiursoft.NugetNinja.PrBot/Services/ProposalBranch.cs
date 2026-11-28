@@ -35,17 +35,26 @@ internal sealed class ProposalBranch(CommandService commands, string path, strin
             .SingleOrDefault();
     }
 
-    public async Task PreserveExistingProposal(string expectedRevision)
+    public async Task<bool> TryPreserveExistingProposal(string expectedRevision)
     {
         // Use the merged tree as a baseline without committing a rebase-only change.
-        var combinedTree = await ReadCombinedTree(expectedRevision);
+        var combinedTree = await TryReadCombinedTree(expectedRevision);
+        if (combinedTree is null)
+        {
+            return false;
+        }
+
         await Run($"read-tree --reset -u {combinedTree}");
+        return true;
     }
 
-    public async Task<bool> HasUnmergedChanges(string expectedRevision) =>
-        await ReadCombinedTree(expectedRevision) != await Run("rev-parse HEAD^{tree}");
+    public async Task<bool> HasUnmergedChanges(string expectedRevision)
+    {
+        var combinedTree = await TryReadCombinedTree(expectedRevision);
+        return combinedTree is null || combinedTree != await Run("rev-parse HEAD^{tree}");
+    }
 
-    private async Task<string> ReadCombinedTree(string expectedRevision)
+    private async Task<string?> TryReadCombinedTree(string expectedRevision)
     {
         await Run($"fetch --quiet --no-tags {Remote} {Quote(_reference)}", useRemote: true);
         var observedRevision = await CurrentRevision("FETCH_HEAD");
@@ -54,8 +63,21 @@ internal sealed class ProposalBranch(CommandService commands, string path, strin
             throw new InvalidOperationException("The proposed branch changed while it was being read.");
         }
 
-        return (await Run($"merge-tree --write-tree HEAD {observedRevision}"))
-            .Split('\n')[0].Trim();
+        var args = $"merge-tree --write-tree HEAD {observedRevision}";
+        var (code, output, error) = await commands.RunCommandAsync("git", args, path);
+        if (code == 0)
+        {
+            return output.Split('\n')[0].Trim();
+        }
+
+        // `git merge-tree --write-tree` exits 1 and still prints the conflicted tree OID on stdout.
+        // Exit 1 with empty stdout (e.g. bad revision) or any other non-zero exit code is a real Git error.
+        if (code == 1 && !string.IsNullOrWhiteSpace(output))
+        {
+            return null;
+        }
+
+        throw new InvalidOperationException($"Unable to run Git for the proposal branch ({args}). {error.Trim()}");
     }
 
     public async Task<string> Snapshot()

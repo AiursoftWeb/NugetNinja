@@ -199,7 +199,12 @@ public class Entry(
 
         if (remoteRevision is not null && await HasOpenPullRequest(repo, server, versionControl))
         {
-            await branch.PreserveExistingProposal(remoteRevision);
+            if (!await branch.TryPreserveExistingProposal(remoteRevision))
+            {
+                _logger.LogWarning(
+                    "Existing proposal branch {Branch} for {Repo} conflicts with {DefaultBranch}; rebuilding proposal from the default branch.",
+                    server.ContributionBranch, repo, repo.DefaultBranch);
+            }
         }
 
         var priorTree = await branch.Snapshot();
