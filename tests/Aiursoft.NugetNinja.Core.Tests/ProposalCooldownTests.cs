@@ -125,7 +125,7 @@ public class ProposalCooldownTests
         await Git(repo, "add .");
         await Git(repo, "commit -m Business");
         Assert.IsTrue(await branch.HasUnmergedChanges(prior));
-        await branch.PreserveExistingProposal(prior);
+        Assert.IsTrue(await branch.TryPreserveExistingProposal(prior));
         Assert.AreEqual("published update", await File.ReadAllTextAsync(npm));
         Assert.IsTrue(File.Exists(businessChange));
 
@@ -143,6 +143,62 @@ public class ProposalCooldownTests
         Assert.IsFalse(await branch.HasUnmergedChanges(current!), "An already merged proposal must not be recreated.");
         Assert.AreEqual("published update", await Git(fork, $"show {current}:package-lock.json"));
         Assert.AreEqual("new translation", await Git(fork, $"show {current}:strings.resx"));
+    }
+
+    [TestMethod]
+    public async Task ConflictingProposalFallsBackToDefaultBranchAndRebuildsCleanly()
+    {
+        var repo = Path.Combine(_path, "work-conflict");
+        var fork = Path.Combine(_path, "remote-conflict.git");
+        await Git(fork, "init --bare --initial-branch=main");
+        await Git(repo, "init --initial-branch=main");
+        await Git(repo, "config user.name Test");
+        await Git(repo, "config user.email test@example.invalid");
+        await Git(repo, "config commit.gpgsign false");
+
+        var shared = Path.Combine(repo, "strings.resx");
+        await File.WriteAllTextAsync(shared, "base content");
+        await Git(repo, "add .");
+        await Git(repo, "commit -m Base");
+        var baseCommit = await Git(repo, "rev-parse HEAD");
+
+        var branch = new ProposalBranch(_commands, repo, "users/ninja/evergreen", fork);
+        await File.WriteAllTextAsync(shared, "proposal branch edit");
+        await branch.Snapshot();
+        await Git(repo, "commit -m StaleProposal");
+        await branch.Push(null);
+        var conflictingRevision = await branch.ReadRemoteRevision();
+        Assert.IsNotNull(conflictingRevision);
+
+        // Advance the default branch with a conflicting edit on the same file.
+        await Git(repo, $"reset --hard {baseCommit}");
+        await File.WriteAllTextAsync(shared, "default branch edit");
+        var mainOnly = Path.Combine(repo, "feature.txt");
+        await File.WriteAllTextAsync(mainOnly, "from main");
+        await Git(repo, "add .");
+        await Git(repo, "commit -m MainConflict");
+
+        // Conflicting proposal is still unmerged, and preserving it falls back cleanly to HEAD without throwing.
+        Assert.IsTrue(await branch.HasUnmergedChanges(conflictingRevision));
+        Assert.IsFalse(await branch.TryPreserveExistingProposal(conflictingRevision));
+        Assert.AreEqual("default branch edit", await File.ReadAllTextAsync(shared));
+        Assert.AreEqual("from main", await File.ReadAllTextAsync(mainOnly));
+
+        // Rebuild cleanly on top of the updated default branch and force-push over the stale proposal.
+        var priorTree = await branch.Snapshot();
+        var croatian = Path.Combine(repo, "strings.hr-HR.resx");
+        await File.WriteAllTextAsync(croatian, "fresh translation");
+        Assert.AreNotEqual(priorTree, await branch.Snapshot());
+        await Git(repo, "commit -m RebuiltProposal");
+        await branch.Push(conflictingRevision);
+
+        var rebuilt = await branch.ReadRemoteRevision();
+        Assert.IsNotNull(rebuilt);
+        Assert.AreEqual(await branch.CurrentRevision(), rebuilt);
+        Assert.AreEqual("default branch edit", await Git(fork, $"show {rebuilt}:strings.resx"));
+        Assert.AreEqual("from main", await Git(fork, $"show {rebuilt}:feature.txt"));
+        Assert.AreEqual("fresh translation", await Git(fork, $"show {rebuilt}:strings.hr-HR.resx"));
+        Assert.IsTrue(await branch.TryPreserveExistingProposal(rebuilt));
     }
 
     private async Task<string> Git(string path, string args)
