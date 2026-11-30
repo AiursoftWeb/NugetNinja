@@ -2,8 +2,7 @@ FROM hub.aiursoft.com/aiursoft/internalimages/dotnet
 
 ARG NUGET_SOURCE=https://api.nuget.org/v3/index.json
 
-RUN apt update
-RUN apt install -y git unzip wget cron
+RUN apt update && apt install -y git unzip wget cron && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /root/.local/share/NugetNinjaWorkspace/
 RUN mkdir -p /root/.dotnet/tools
 
