@@ -1,4 +1,4 @@
-﻿using Aiursoft.NugetNinja.GitServerBase.Models;
+using Aiursoft.NugetNinja.GitServerBase.Models;
 using Aiursoft.NugetNinja.GitServerBase.Models.Abstractions;
 
 namespace Aiursoft.NugetNinja.GitServerBase.Services.Providers;
@@ -12,6 +12,18 @@ public interface IVersionControlService
     public Task<Repository> GetRepository(string endPoint, string org, string repo, string patToken);
     public Task ForkRepo(string endPoint, string org, string repo, string patToken);
 
+    public async Task<string?> FindForkPath(string endPoint, string userName, Repository upstreamRepo, string patToken)
+        => await RepoExists(endPoint, userName, upstreamRepo.Name!, patToken) ? upstreamRepo.Name : null;
+
+    public async Task<string> ForkRepoForUpstream(string endPoint, string userName, Repository upstreamRepo, string patToken)
+    {
+        await ForkRepo(endPoint, upstreamRepo.Owner!.Login!, upstreamRepo.Name!, patToken);
+        return upstreamRepo.Name!;
+    }
+
+    public Task<bool> IsForkReady(string endPoint, string userName, string forkPath, Repository upstreamRepo, string patToken)
+        => RepoExists(endPoint, userName, forkPath, patToken);
+
     // Star management
     public IAsyncEnumerable<Repository> GetMyStars(string endPoint, string userName, string patToken);
 
@@ -22,6 +34,9 @@ public interface IVersionControlService
         string patToken);
     public Task CreatePullRequest(string endPoint, string org, string repo, string head, string baseBranch,
         string title, string body, string patToken);
+    public Task CreatePullRequest(string endPoint, string org, string repo, string head, string baseBranch,
+        string title, string body, string patToken, string? sourceRepoPath)
+        => CreatePullRequest(endPoint, org, repo, head, baseBranch, title, body, patToken);
 
     // Merge Request operations (for MergeBot)
     public Task<IReadOnlyCollection<MergeRequestSearchResult>> GetOpenMergeRequests(string endPoint, string userName, string patToken);
@@ -34,6 +49,8 @@ public interface IVersionControlService
 
     // Helper methods
     public string GetPushPath(Server connectionConfiguration, Repository repo);
+    public string GetPushPath(Server connectionConfiguration, Repository repo, string? forkRepoPath)
+        => GetPushPath(connectionConfiguration, repo);
     public bool SupportsTokenRotation { get; }
     public Task<string> RotateToken(string endPoint, string oldToken);
 }

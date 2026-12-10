@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Text.Json.Serialization;
 using Aiursoft.NugetNinja.GitServerBase.Models;
 using Aiursoft.NugetNinja.GitServerBase.Models.Abstractions;
@@ -18,7 +18,7 @@ public class GitLabService(HttpWrapper httpClient, ILogger<GitLabService> logger
         logger.LogInformation("Checking if repository exists in GitLab: {OrgName}/{RepoName}...", orgName, repoName);
         try
         {
-            var endpoint = $"{endPoint}/api/v4/projects/{orgName}%2F{repoName}";
+            var endpoint = $"{endPoint}/api/v4/projects/{EncodeProjectPath(orgName, repoName)}";
             await httpClient.SendHttp(endpoint, HttpMethod.Get, patToken);
             return true;
         }
@@ -26,6 +26,85 @@ public class GitLabService(HttpWrapper httpClient, ILogger<GitLabService> logger
         {
             return false;
         }
+    }
+
+    public async Task<string?> FindForkPath(string endPoint, string userName, Repository upstreamRepo, string patToken)
+    {
+        var defaultPath = upstreamRepo.Name!;
+        logger.LogInformation("Checking if a fork of {Upstream} exists under {UserName} in GitLab...", upstreamRepo, userName);
+        var defaultCandidate = await TryGetProject(endPoint, userName, defaultPath, patToken);
+        if (defaultCandidate is not null && IsForkOfUpstream(defaultCandidate, upstreamRepo))
+        {
+            return string.IsNullOrWhiteSpace(defaultCandidate.Path) ? defaultPath : defaultCandidate.Path;
+        }
+
+        if (defaultCandidate is not null)
+        {
+            logger.LogWarning(
+                "Repository {UserName}/{RepoName} in GitLab is not a fork of {Upstream} (id={UpstreamId}; actual upstream id={ActualUpstreamId}, path={ActualUpstreamPath}). Searching owned forks instead.",
+                userName,
+                defaultPath,
+                upstreamRepo,
+                upstreamRepo.Id,
+                defaultCandidate.ForkedFromProject?.Id,
+                defaultCandidate.ForkedFromProject?.PathWithNameSpace);
+        }
+
+        var projectRef = GetProjectReference(upstreamRepo);
+        var forksEndpoint = $"{endPoint}/api/v4/projects/{projectRef}/forks?owned=true&per_page=100";
+        var forks = await httpClient.SendHttpAndGetJson<List<GitLabProject>>(forksEndpoint, HttpMethod.Get, patToken);
+        var matched = forks.FirstOrDefault(fork =>
+            !string.IsNullOrWhiteSpace(fork.Path) &&
+            string.Equals(fork.Namespace?.FullPath, userName, StringComparison.OrdinalIgnoreCase));
+        return matched?.Path;
+    }
+
+    public async Task<string> ForkRepoForUpstream(string endPoint, string userName, Repository upstreamRepo, string patToken)
+    {
+        var projectRef = GetProjectReference(upstreamRepo);
+        var endpoint = $"{endPoint}/api/v4/projects/{projectRef}/fork";
+        var defaultPath = upstreamRepo.Name!;
+        var defaultOccupied = await RepoExists(endPoint, userName, defaultPath, patToken);
+
+        string fallbackPath;
+        object? body;
+        if (!defaultOccupied)
+        {
+            logger.LogInformation("Forking repository in GitLab: {Upstream}...", upstreamRepo);
+            fallbackPath = defaultPath;
+            body = null;
+        }
+        else
+        {
+            fallbackPath = BuildDisambiguatedForkPath(upstreamRepo);
+            logger.LogWarning(
+                "Default fork path {UserName}/{DefaultPath} is already occupied by another project; forking {Upstream} to path {ForkPath}.",
+                userName,
+                defaultPath,
+                upstreamRepo,
+                fallbackPath);
+            body = new
+            {
+                path = fallbackPath,
+                name = fallbackPath
+            };
+        }
+
+        var responseJson = await httpClient.SendHttp(endpoint, HttpMethod.Post, patToken, body);
+        var created = TryDeserializeProject(responseJson);
+        return string.IsNullOrWhiteSpace(created?.Path) ? fallbackPath : created.Path;
+    }
+
+    public async Task<bool> IsForkReady(string endPoint, string userName, string forkPath, Repository upstreamRepo, string patToken)
+    {
+        var fork = await TryGetProject(endPoint, userName, forkPath, patToken);
+        if (fork is null || !IsForkOfUpstream(fork, upstreamRepo))
+        {
+            return false;
+        }
+
+        return !string.Equals(fork.ImportStatus, "scheduled", StringComparison.OrdinalIgnoreCase) &&
+               !string.Equals(fork.ImportStatus, "started", StringComparison.OrdinalIgnoreCase);
     }
 
     public async IAsyncEnumerable<Repository> GetMyStars(string endPoint, string userName, string patToken)
@@ -203,14 +282,14 @@ public class GitLabService(HttpWrapper httpClient, ILogger<GitLabService> logger
     public async Task ForkRepo(string endPoint, string org, string repo, string patToken)
     {
         logger.LogInformation("Forking repository in GitLab: {Org}/{Repo}...", org, repo);
-        var endpoint = $"{endPoint}/api/v4/projects/{org}%2F{repo}/fork";
+        var endpoint = $"{endPoint}/api/v4/projects/{EncodeProjectPath(org, repo)}/fork";
         await httpClient.SendHttp(endpoint, HttpMethod.Post, patToken);
     }
 
     public async Task<IEnumerable<PullRequest>> GetPullRequests(string endPoint, string org, string repo, string head, string patToken)
     {
         logger.LogInformation("Getting pull requests in GitLab: {Org}/{Repo}...", org, repo);
-        var endpoint = $"{endPoint}/api/v4/projects/{org}%2F{repo}/merge_requests?state=opened&source_branch={head.Split(':').Last()}";
+        var endpoint = $"{endPoint}/api/v4/projects/{EncodeProjectPath(org, repo)}/merge_requests?state=opened&source_branch={head.Split(':').Last()}";
         var gitlabPrs = await httpClient.SendHttpAndGetJson<List<GitLabPullRequest>>(endpoint, HttpMethod.Get, patToken);
         return gitlabPrs.Select(p => new PullRequest
         {
@@ -222,13 +301,17 @@ public class GitLabService(HttpWrapper httpClient, ILogger<GitLabService> logger
         });
     }
 
-    public async Task CreatePullRequest(string endPoint, string org, string repo, string head, string @base, string title, string body, string patToken)
+    public Task CreatePullRequest(string endPoint, string org, string repo, string head, string @base, string title, string body, string patToken)
+        => CreatePullRequest(endPoint, org, repo, head, @base, title, body, patToken, null);
+
+    public async Task CreatePullRequest(string endPoint, string org, string repo, string head, string @base, string title, string body, string patToken, string? sourceRepoPath)
     {
         var myName = head.Split(':').First();
         var myBranch = head.Split(":").Last();
+        var sourceRepo = string.IsNullOrWhiteSpace(sourceRepoPath) ? repo : sourceRepoPath;
         var project = await GetProject(endPoint, org, repo, patToken);
-        logger.LogInformation("Creating a new pull request in GitLab: {Org}/{Repo}...", org, repo);
-        var endpoint = $"{endPoint}/api/v4/projects/{myName}%2F{repo}/merge_requests";
+        logger.LogInformation("Creating a new pull request in GitLab: {Org}/{Repo} (from {SourceNamespace}/{SourceRepo})...", org, repo, myName, sourceRepo);
+        var endpoint = $"{endPoint}/api/v4/projects/{EncodeProjectPath(myName, sourceRepo)}/merge_requests";
         await httpClient.SendHttp(endpoint, HttpMethod.Post, patToken, new
         {
             title,
@@ -285,17 +368,81 @@ public class GitLabService(HttpWrapper httpClient, ILogger<GitLabService> logger
         else
         {
             // Using org/repo path format
-            projectIdentifier = $"{org}%2f{repo}";
+            projectIdentifier = EncodeProjectPath(org, repo);
         }
 
         return await httpClient.SendHttpAndGetJson<GitLabProject>($"{endpoint}/api/v4/projects/{projectIdentifier}", HttpMethod.Get, patToken);
     }
 
-    public string GetPushPath(Server connectionConfiguration, Repository repo)
+    private async Task<GitLabProject?> TryGetProject(string endpoint, string org, string repo, string patToken)
     {
+        try
+        {
+            return await GetProject(endpoint, org, repo, patToken);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string EncodeProjectPath(string org, string repo)
+        => Uri.EscapeDataString($"{org}/{repo}");
+
+    private static string GetProjectReference(Repository repo)
+        => repo.Id > 0
+            ? repo.Id.ToString(CultureInfo.InvariantCulture)
+            : EncodeProjectPath(repo.Owner!.Login!, repo.Name!);
+
+    private static string BuildDisambiguatedForkPath(Repository upstreamRepo)
+        => upstreamRepo.Id > 0
+            ? $"{upstreamRepo.Name}-{upstreamRepo.Id.ToString(CultureInfo.InvariantCulture)}"
+            : $"{upstreamRepo.Owner!.Login!.Replace('/', '-')}-{upstreamRepo.Name}";
+
+    private static bool IsForkOfUpstream(GitLabProject candidate, Repository upstreamRepo)
+    {
+        if (candidate.ForkedFromProject is null)
+        {
+            return false;
+        }
+
+        if (upstreamRepo.Id > 0 && candidate.ForkedFromProject.Id > 0)
+        {
+            return candidate.ForkedFromProject.Id == upstreamRepo.Id;
+        }
+
+        var expectedFullName = !string.IsNullOrWhiteSpace(upstreamRepo.FullName)
+            ? upstreamRepo.FullName
+            : $"{upstreamRepo.Owner?.Login}/{upstreamRepo.Name}";
+        return string.Equals(candidate.ForkedFromProject.PathWithNameSpace, expectedFullName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static GitLabProject? TryDeserializeProject(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        try
+        {
+            return System.Text.Json.JsonSerializer.Deserialize<GitLabProject>(json);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public string GetPushPath(Server connectionConfiguration, Repository repo)
+        => GetPushPath(connectionConfiguration, repo, null);
+
+    public string GetPushPath(Server connectionConfiguration, Repository repo, string? forkRepoPath)
+    {
+        var targetRepoName = string.IsNullOrWhiteSpace(forkRepoPath) ? repo.Name : forkRepoPath;
         var pushPath = string.Format(connectionConfiguration.PushEndPoint,
                            $"{connectionConfiguration.UserName}:{connectionConfiguration.Token}")
-                       + $"/{connectionConfiguration.UserName}/{repo.Name}.git";
+                       + $"/{connectionConfiguration.UserName}/{targetRepoName}.git";
         return pushPath;
     }
 }
@@ -310,6 +457,15 @@ public class GitLabNamespace
 {
     [JsonPropertyName("full_path")]
     public string? FullPath { get; set; }
+}
+
+public class GitLabForkedFromProject
+{
+    [JsonPropertyName("id")]
+    public int Id { get; set; }
+
+    [JsonPropertyName("path_with_namespace")]
+    public string? PathWithNameSpace { get; set; }
 }
 
 public class GitLabProject
@@ -334,6 +490,12 @@ public class GitLabProject
 
     [JsonPropertyName("archived")]
     public bool Archived { get; set; }
+
+    [JsonPropertyName("forked_from_project")]
+    public GitLabForkedFromProject? ForkedFromProject { get; set; }
+
+    [JsonPropertyName("import_status")]
+    public string? ImportStatus { get; set; }
 }
 
 public class GitLabPullRequest
