@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using Aiursoft.Canon;
 using Aiursoft.GitRunner;
 using Aiursoft.GitRunner.Models;
@@ -163,13 +163,13 @@ public class Entry(
             return;
         }
 
-        await EnsureFork(repo, connectionConfiguration, versionControl);
+        var forkPath = await EnsureFork(repo, connectionConfiguration, versionControl);
         await _workspaceManager.Push(
             workPath,
             connectionConfiguration.ContributionBranch,
-            versionControl.GetPushPath(connectionConfiguration, repo),
+            versionControl.GetPushPath(connectionConfiguration, repo, forkPath),
             true);
-        await EnsurePullRequest(repo, connectionConfiguration, versionControl);
+        await EnsurePullRequest(repo, connectionConfiguration, versionControl, forkPath);
     }
 
     private async Task ProcessWithCooldowns(
@@ -177,8 +177,10 @@ public class Entry(
         NinjaProposalCooldowns cooldowns, ProposalCooldownStore store)
     {
         var publication = store.Load();
-        var branch = new ProposalBranch(commands, workPath, server.ContributionBranch, versionControl.GetPushPath(server, repo));
-        var forkExists = await versionControl.RepoExists(server.EndPoint, server.UserName, repo.Name!, server.Token);
+        var forkPath = await versionControl.FindForkPath(server.EndPoint, server.UserName, repo, server.Token);
+        var forkExists = forkPath is not null;
+        var branch = new ProposalBranch(commands, workPath, server.ContributionBranch,
+            versionControl.GetPushPath(server, repo, forkPath));
         var remoteRevision = forkExists ? await branch.ReadRemoteRevision() : null;
 
         if (publication.Pending is not null)
@@ -190,7 +192,7 @@ public class Entry(
                 !await HasOpenPullRequest(repo, server, versionControl) &&
                 await branch.HasUnmergedChanges(pending.Revision))
             {
-                await EnsurePullRequest(repo, server, versionControl);
+                await EnsurePullRequest(repo, server, versionControl, forkPath);
             }
 
             publication.Pending = null;
@@ -239,7 +241,9 @@ public class Entry(
 
         if (!forkExists)
         {
-            await EnsureFork(repo, server, versionControl);
+            forkPath = await EnsureFork(repo, server, versionControl);
+            branch = new ProposalBranch(commands, workPath, server.ContributionBranch,
+                versionControl.GetPushPath(server, repo, forkPath));
         }
 
         publication.Pending = new PendingProposal(await branch.CurrentRevision(), DateTimeOffset.UtcNow, [.. changed]);
@@ -247,7 +251,7 @@ public class Entry(
         await branch.Push(remoteRevision);
         publication.ConfirmPush(DateTimeOffset.UtcNow);
         store.Save(publication);
-        await EnsurePullRequest(repo, server, versionControl);
+        await EnsurePullRequest(repo, server, versionControl, forkPath);
         publication.Pending = null;
         store.Save(publication);
 
@@ -285,18 +289,25 @@ public class Entry(
         }
     }
 
-    private async Task EnsureFork(Repository repo, Server server, IVersionControlService versionControl)
+    private async Task<string> EnsureFork(Repository repo, Server server, IVersionControlService versionControl)
     {
-        if (await versionControl.RepoExists(server.EndPoint, server.UserName, repo.Name!, server.Token))
+        var existingForkPath = await versionControl.FindForkPath(server.EndPoint, server.UserName, repo, server.Token);
+        if (existingForkPath is not null)
         {
-            return;
+            return existingForkPath;
         }
 
-        await versionControl.ForkRepo(server.EndPoint, repo.Owner!.Login!, repo.Name!, server.Token);
-        do
+        var forkPath = await versionControl.ForkRepoForUpstream(server.EndPoint, server.UserName, repo, server.Token);
+        for (var attempt = 0; attempt < 24; attempt++)
         {
             await Task.Delay(5000);
-        } while (!await versionControl.RepoExists(server.EndPoint, server.UserName, repo.Name!, server.Token));
+            if (await versionControl.IsForkReady(server.EndPoint, server.UserName, forkPath, repo, server.Token))
+            {
+                return forkPath;
+            }
+        }
+
+        throw new TimeoutException($"Timed out waiting for fork {server.UserName}/{forkPath} of {repo} to become ready.");
     }
 
     private async Task<bool> HasOpenPullRequest(Repository repo, Server server, IVersionControlService versionControl)
@@ -308,7 +319,7 @@ public class Entry(
     }
 
     private async Task EnsurePullRequest(Repository repo, Server connectionConfiguration,
-        IVersionControlService versionControl)
+        IVersionControlService versionControl, string? forkPath)
     {
         await retryEngine.RunWithRetry(async attempt =>
         {
@@ -334,7 +345,8 @@ Auto dependencies upgrade by bot. This is automatically generated by bot.
 The bot tries to fetch all possible updates and modify the project files automatically.
 
 This pull request may break or change the behavior of this application. Review with cautious!",
-                    connectionConfiguration.Token);
+                    connectionConfiguration.Token,
+                    forkPath);
             else
                 _logger.LogInformation("Skipped creating new pull request for {Repo} because there already exists", repo);
         }, attempts: 3, when: exception => exception is HttpRequestException httpException &&
