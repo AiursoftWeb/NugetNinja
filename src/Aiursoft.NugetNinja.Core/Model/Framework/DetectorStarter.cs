@@ -23,7 +23,19 @@ public class DetectorStarter<T>(
         await foreach (var action in actions)
         {
             logger.LogWarning("Action {Action} built suggestion: {Suggestion}", action.GetType().Name, action.BuildMessage());
-            if (shouldTakeAction) await action.TakeActionAsync();
+            if (shouldTakeAction)
+            {
+                if (action.IsModifyingAction)
+                {
+                    await action.TakeActionAsync();
+                }
+                else
+                {
+                    logger.LogInformation(
+                        "Action {Action} is advisory-only and requires manual remediation; skipping automatic modification.",
+                        action.GetType().Name);
+                }
+            }
         }
     }
 }

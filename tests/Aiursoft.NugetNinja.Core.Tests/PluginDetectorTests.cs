@@ -7,6 +7,7 @@ using Aiursoft.NugetNinja.Core.Abstracts;
 using Aiursoft.NugetNinja.Core.Model.Framework;
 using Aiursoft.NugetNinja.Core.Model.Workspace;
 using Aiursoft.NugetNinja.Core.Services.Analyser;
+using Aiursoft.NugetNinja.Core.Services.Extractor;
 using Aiursoft.NugetNinja.Core.Services.Nuget;
 using Aiursoft.NugetNinja.DeprecatedPackagePlugin.Models;
 using Aiursoft.NugetNinja.DuplicatePropertyPlugin.Services;
@@ -150,7 +151,15 @@ public class PluginDetectorTests
     [TestMethod]
     public async Task VulnerablePackageReplacement_IsNotModifying()
     {
-        var project = await CreateTempProjectAsync("Test.csproj");
+        var project = await CreateTempProjectAsync("Test.csproj", @"<Project Sdk=""Microsoft.NET.Sdk"">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include=""Vuln.Package"" Version=""1.0.0"" />
+  </ItemGroup>
+</Project>");
+        var originalContent = await File.ReadAllTextAsync(project.PathOnDisk);
         var vulnerable = new VulnerablePackageReplacement(project,
             new Package("Vuln.Package", new NugetVersion("1.0.0")));
 
@@ -161,7 +170,81 @@ public class PluginDetectorTests
         Assert.IsTrue(message.Contains("vulnerabilities"),
             "Message should mention vulnerabilities.");
 
+        // Invoking TakeActionAsync directly must be a safe no-op and never mutate the project file.
+        await vulnerable.TakeActionAsync();
+        Assert.AreEqual(originalContent, await File.ReadAllTextAsync(project.PathOnDisk));
+
         Cleanup(project.PathOnDisk);
+    }
+
+    [TestMethod]
+    public async Task DetectorStarter_SkipsNonModifyingAdvisoryActionsDuringExecution()
+    {
+        var project = await CreateTempProjectAsync("AdvisoryTest.csproj", @"<Project Sdk=""Microsoft.NET.Sdk"">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include=""Vuln.Package"" Version=""1.0.0"" />
+    <PackageReference Include=""Old.Package"" Version=""1.0.0"" />
+  </ItemGroup>
+</Project>");
+        var dir = Path.GetDirectoryName(project.PathOnDisk)!;
+        var originalContent = await File.ReadAllTextAsync(project.PathOnDisk);
+
+        try
+        {
+            var advisoryAction = new VulnerablePackageReplacement(project,
+                new Package("Vuln.Package", new NugetVersion("1.0.0")));
+            var modifyingAction = new TrackingAction(project, isModifying: true);
+            var readOnlyCustomAction = new TrackingAction(project, isModifying: false);
+            var detector = new StubActionDetector([advisoryAction, readOnlyCustomAction, modifyingAction]);
+
+            var extractor = new Extractor(NullLogger<Extractor>.Instance);
+            var starter = new DetectorStarter<StubActionDetector>(
+                NullLogger<DetectorStarter<StubActionDetector>>.Instance,
+                extractor,
+                detector);
+
+            await starter.OnServiceStartedAsync(dir, shouldTakeAction: true);
+
+            Assert.IsFalse(readOnlyCustomAction.WasExecuted,
+                "DetectorStarter must not invoke TakeActionAsync on non-modifying advisory actions.");
+            Assert.IsTrue(modifyingAction.WasExecuted,
+                "DetectorStarter must still execute modifying actions in the same run.");
+            Assert.AreEqual(originalContent, await File.ReadAllTextAsync(project.PathOnDisk),
+                "Advisory vulnerability actions must not alter the project file.");
+        }
+        finally
+        {
+            Cleanup(project.PathOnDisk);
+        }
+    }
+
+    private sealed class StubActionDetector(IReadOnlyList<IAction> actions) : IActionDetector
+    {
+        public async IAsyncEnumerable<IAction> AnalyzeAsync(WorkspaceModel context)
+        {
+            foreach (var action in actions)
+            {
+                yield return action;
+                await Task.CompletedTask;
+            }
+        }
+    }
+
+    private sealed class TrackingAction(Project project, bool isModifying) : IAction
+    {
+        public bool WasExecuted { get; private set; }
+        public Project SourceProject => project;
+        public bool IsModifyingAction => isModifying;
+        public string BuildMessage() => isModifying ? "Modifying action" : "Advisory action";
+
+        public Task TakeActionAsync()
+        {
+            WasExecuted = true;
+            return Task.CompletedTask;
+        }
     }
 
     // ── DuplicatePropertyDetector ───────────────────────────────────
