@@ -16,8 +16,8 @@ public class VulnerablePackageReplacement(Project source, Package target) : IAct
 
     public Task TakeActionAsync()
     {
-        // To DO: Remove this reference.
-        throw new NotImplementedException();
+        // Vulnerable packages require manual review (upgrade/remove/replace) and are never auto-modified.
+        return Task.CompletedTask;
     }
 
     public bool IsModifyingAction => false;
