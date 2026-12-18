@@ -32,6 +32,12 @@ public class Package
 
     public NugetVersion Version { get; set; }
     public string SourceVersionText { get; set; }
+    public bool IsPrivateAssets { get; init; }
+
+    public bool IsPinnedExactVersion =>
+        SourceVersionText.StartsWith('[') &&
+        SourceVersionText.EndsWith(']') &&
+        !SourceVersionText.Contains(',');
 
     public override string ToString()
     {

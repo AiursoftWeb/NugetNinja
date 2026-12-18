@@ -27,8 +27,11 @@ public class UselessPackageReferenceDetector(
         var relatedProjects = enumerator.EnumerateAllBuiltProjects(context, false);
         foreach (var relatedProject in relatedProjects)
         {
-            accessiblePackages.AddRange(relatedProject.PackageReferences);
-            foreach (var package in relatedProject.PackageReferences)
+            var transitiveReferences = relatedProject.PackageReferences
+                .Where(p => !p.IsPrivateAssets)
+                .ToArray();
+            accessiblePackages.AddRange(transitiveReferences);
+            foreach (var package in transitiveReferences)
                 try
                 {
                     var recursivePackagesBroughtUp = await nugetService.GetPackageDependencies(package);
@@ -43,7 +46,7 @@ public class UselessPackageReferenceDetector(
 
         foreach (var directReference in context.PackageReferences)
         {
-            if (context.IsGroupedPackage(directReference.Name))
+            if (context.IsGroupedPackage(directReference.Name) || directReference.IsPinnedExactVersion)
                 continue;
 
             var accessiblePackagesForThisProject = accessiblePackages.ToList();

@@ -79,7 +79,10 @@ public class Model
                            Project.IsLiteralPackageVersion(node.Attributes["Version"]?.Value))
             .Select(p => new Package(
                 p.GetRequiredAttributeValue("Include"),
-                p.GetRequiredAttributeValue("Version")))
+                p.GetRequiredAttributeValue("Version"))
+            {
+                IsPrivateAssets = HasPrivateCompileAssets(p)
+            })
             .ToArray();
 
         foreach (var package in packageReferences)
@@ -89,6 +92,21 @@ public class Model
                 AllPackages.Add(package);
 
         return packageReferences;
+    }
+
+    private static bool HasPrivateCompileAssets(HtmlNode node)
+    {
+        var raw = node.Attributes["PrivateAssets"]?.Value
+                  ?? node.ChildNodes
+                      .FirstOrDefault(c => string.Equals(c.Name, "PrivateAssets", StringComparison.OrdinalIgnoreCase))
+                      ?.InnerText;
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+
+        return raw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Any(token =>
+                string.Equals(token, "all", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(token, "compile", StringComparison.OrdinalIgnoreCase));
     }
 
     private string[] GetProjectReferences(HtmlDocument doc, string csprojFolder)

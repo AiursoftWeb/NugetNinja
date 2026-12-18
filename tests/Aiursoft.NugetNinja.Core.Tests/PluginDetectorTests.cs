@@ -545,6 +545,114 @@ public class PluginDetectorTests
         Cleanup(project.PathOnDisk);
     }
 
+    [TestMethod]
+    public async Task UselessPackageReferenceDetector_KeepsDirectReferenceWhenUpstreamUsesPrivateAssets()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        var analyzerPath = Path.Combine(tempRoot, "Analyzer.csproj");
+        var testPath = Path.Combine(tempRoot, "Analyzer.Tests.csproj");
+
+        await File.WriteAllTextAsync(analyzerPath, """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="[5.0.0]" PrivateAssets="all" />
+                <PackageReference Include="Some.PrivateCompileLib" Version="1.0.0">
+                  <PrivateAssets>compile;analyzers</PrivateAssets>
+                </PackageReference>
+              </ItemGroup>
+            </Project>
+            """);
+
+        await File.WriteAllTextAsync(testPath, """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
+                <PackageReference Include="Some.PrivateCompileLib" Version="1.0.0" />
+              </ItemGroup>
+              <ItemGroup>
+                <ProjectReference Include="Analyzer.csproj" />
+              </ItemGroup>
+            </Project>
+            """);
+
+        try
+        {
+            var extractor = new Extractor(NullLogger<Extractor>.Instance);
+            var model = await extractor.Parse(tempRoot);
+            Assert.IsTrue(model.AllProjects
+                .Single(p => p.PathOnDisk == analyzerPath)
+                .PackageReferences
+                .All(p => p.IsPrivateAssets));
+
+            using var services = CreateUselessPackageDetectorServices("2.1.11");
+            var detector = services.GetRequiredService<UselessPackageReferenceDetector>();
+            var actions = new List<IAction>();
+            await foreach (var action in detector.AnalyzeAsync(model))
+            {
+                actions.Add(action);
+            }
+
+            Assert.IsFalse(actions.OfType<UselessPackageReference>().Any(),
+                "Direct references must not be pruned when the upstream ProjectReference marks them PrivateAssets.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+        }
+    }
+
+    [TestMethod]
+    public async Task PackageReferenceUpgradeDetector_SkipsPinnedExactVersion()
+    {
+        var project = await CreateTempProjectAsync("Pinned.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="[2.1.11]" />
+              </ItemGroup>
+            </Project>
+            """);
+        project.PackageReferences.Add(new Package("SQLitePCLRaw.bundle_e_sqlite3", "[2.1.11]"));
+
+        try
+        {
+            using var services = CreateSecurityOverrideServices();
+            var detector = services.GetRequiredService<PackageReferenceUpgradeDetector>();
+            var actions = new List<IAction>();
+            await foreach (var action in detector.AnalyzeAsync(new WorkspaceModel { AllProjects = [project] }))
+            {
+                actions.Add(action);
+            }
+
+            Assert.IsFalse(actions.OfType<PossiblePackageUpgrade>().Any(),
+                "A package pinned with exact NuGet syntax [x.y.z] must not be auto-upgraded.");
+        }
+        finally
+        {
+            Cleanup(project.PathOnDisk);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("[5.0.0]", true)]
+    [DataRow("5.0.0", false)]
+    [DataRow("[5.0.0,6.0.0)", false)]
+    [DataRow("(5.0.0,)", false)]
+    public void Package_IsPinnedExactVersion_RecognizesOnlySingleExactBracketedVersion(string versionText, bool expected)
+    {
+        var package = new Package("Microsoft.CodeAnalysis.CSharp", versionText);
+        Assert.AreEqual(expected, package.IsPinnedExactVersion);
+    }
+
     // ── Helpers ─────────────────────────────────────────────────────
 
     private static async Task<Project> CreateTempProjectAsync(string fileName, string? csprojContent = null)
