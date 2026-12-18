@@ -36,7 +36,7 @@ public class TransitiveSecurityOverrideService(
             var dependencyRoots = project.PackageReferences
                 .Concat(projectsEnumerator
                     .EnumerateAllBuiltProjects(project, false)
-                    .SelectMany(referencedProject => referencedProject.PackageReferences))
+                    .SelectMany(referencedProject => referencedProject.PackageReferences.Where(p => !p.IsPrivateAssets)))
                 .DistinctBy(package => PackageKey(package))
                 .ToArray();
 
@@ -72,7 +72,7 @@ public class TransitiveSecurityOverrideService(
                 var alternatives = new List<Package>();
                 foreach (var referencedProject in projectsEnumerator.EnumerateAllBuiltProjects(project, false))
                 {
-                    alternatives.AddRange(referencedProject.PackageReferences);
+                    alternatives.AddRange(referencedProject.PackageReferences.Where(p => !p.IsPrivateAssets));
                 }
 
                 foreach (var root in dependencyRoots.Where(root => !ReferenceEquals(root, directReference)))

@@ -33,7 +33,8 @@ public class PackageReferenceUpgradeDetector(
                     yield return groupUpgrade;
             }
 
-            foreach (var package in project.PackageReferences.Where(package => !project.IsGroupedPackage(package.Name)))
+            foreach (var package in project.PackageReferences.Where(package =>
+                         !project.IsGroupedPackage(package.Name) && !package.IsPinnedExactVersion))
             {
                 var securityOverride = frozen.FirstOrDefault(candidate =>
                     string.Equals(
