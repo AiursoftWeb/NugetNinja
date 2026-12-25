@@ -6,7 +6,7 @@ public class MergeServer
     public string? EndPoint { get; set; }
     public string? UserName { get; set; }
     public string? Token { get; set; }
-    public bool IsPrBot { get; set; } = false;
+    public bool IsPrBot { get; set; }
 
     public void Validate()
     {
