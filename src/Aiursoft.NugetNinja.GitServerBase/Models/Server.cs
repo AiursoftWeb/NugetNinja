@@ -12,7 +12,7 @@ public class Server
     public string Token { get; set; } = string.Empty;
     public string HttpTokenEnvironmentVariable { get; set; } = string.Empty;
 
-    public bool OnlyUpdate { get; set; } = false;
+    public bool OnlyUpdate { get; set; }
     public bool IsPrBot { get; set; } = true;
 
     public void Validate()
