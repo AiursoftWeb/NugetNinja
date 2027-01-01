@@ -11,7 +11,8 @@ public class PackageReferenceUpgradeDetector(
     ILogger<PackageReferenceUpgradeDetector> logger,
     NugetService nugetService,
     TransitiveSecurityOverrideService securityOverrideService,
-    NpmPackageUpgradeDetector npmPackageUpgradeDetector)
+    NpmPackageUpgradeDetector npmPackageUpgradeDetector,
+    MajorBumpLicenseGuard majorBumpLicenseGuard)
     : IActionDetector
 {
     public IAsyncEnumerable<IAction> AnalyzeAsync(Model context) =>
@@ -64,7 +65,25 @@ public class PackageReferenceUpgradeDetector(
                     continue;
                 }
 
-                if (package.Version < latest) yield return new PossiblePackageUpgrade(project, package, latest);
+                if (package.Version < latest)
+                {
+                    var guard = await majorBumpLicenseGuard.EvaluateAsync(package.Name, package.Version, latest);
+                    if (!guard.IsAllowed)
+                    {
+                        logger.LogWarning(
+                            "Compliance guard blocked major upgrade for {Package} in {Project}: {CurrentVersion} ({CurrentLicense}) -> {TargetVersion} ({TargetLicense}). Reason: {Reason}",
+                            package.Name,
+                            project,
+                            package.Version,
+                            guard.CurrentLicense?.DisplayString ?? "unknown",
+                            latest,
+                            guard.TargetLicense?.DisplayString ?? "unknown",
+                            guard.BlockReason);
+                        continue;
+                    }
+
+                    yield return new PossiblePackageUpgrade(project, package, latest);
+                }
             }
         }
 
@@ -145,8 +164,30 @@ public class PackageReferenceUpgradeDetector(
         }
 
         var target = common.Max();
-        return packages.Any(package => package.Version < target)
-            ? new PackageGroupUpgrade(project, name, members, target)
-            : null;
+        if (!packages.Any(package => package.Version < target))
+        {
+            return null;
+        }
+
+        foreach (var package in packages.Where(package => package.Version < target))
+        {
+            var guard = await majorBumpLicenseGuard.EvaluateAsync(package.Name, package.Version, target);
+            if (!guard.IsAllowed)
+            {
+                logger.LogWarning(
+                    "Compliance guard blocked major upgrade for NuGet group {Group} member {Package} in {Project}: {CurrentVersion} ({CurrentLicense}) -> {TargetVersion} ({TargetLicense}). Reason: {Reason}",
+                    name,
+                    package.Name,
+                    project,
+                    package.Version,
+                    guard.CurrentLicense?.DisplayString ?? "unknown",
+                    target,
+                    guard.TargetLicense?.DisplayString ?? "unknown",
+                    guard.BlockReason);
+                return null;
+            }
+        }
+
+        return new PackageGroupUpgrade(project, name, members, target);
     }
 }

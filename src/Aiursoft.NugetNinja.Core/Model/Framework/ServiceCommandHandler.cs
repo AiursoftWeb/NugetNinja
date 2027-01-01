@@ -29,8 +29,10 @@ public abstract class ServiceCommandHandler<TE, TS> : ExecutableCommandHandlerBu
         var npmRegistry = context.GetValue(OptionsProvider.NpmRegistryOption)!;
         var patToken = context.GetValue(OptionsProvider.PatTokenOption)!;
         var allowCross = context.GetValue(OptionsProvider.AllowPreviewOption);
+        var s360Endpoint = context.GetValue(OptionsProvider.S360EndpointOption) ?? string.Empty;
+        var s360ApiKey = context.GetValue(OptionsProvider.S360ApiKeyOption) ?? string.Empty;
 
-        await ExecuteWithArgs(path, dryRun, verbose, allowPreview, customNugetServer, patToken, allowCross, npmRegistry);
+        await ExecuteWithArgs(path, dryRun, verbose, allowPreview, customNugetServer, patToken, allowCross, npmRegistry, s360Endpoint, s360ApiKey);
     }
 
     private Task ExecuteWithArgs(
@@ -41,10 +43,15 @@ public abstract class ServiceCommandHandler<TE, TS> : ExecutableCommandHandlerBu
         string customNugetServer,
         string patToken,
         bool allowCross,
-        string npmRegistry)
+        string npmRegistry,
+        string s360Endpoint,
+        string s360ApiKey)
     {
         var host = BuildHost(verbose, allowPreview, customNugetServer, patToken, allowCross);
-        host.Services.GetRequiredService<IOptions<AppSettings>>().Value.NpmRegistry = npmRegistry;
+        var appSettings = host.Services.GetRequiredService<IOptions<AppSettings>>().Value;
+        appSettings.NpmRegistry = npmRegistry;
+        appSettings.S360Endpoint = s360Endpoint;
+        appSettings.S360ApiKey = s360ApiKey;
         return RunFromHost(host, path, dryRun);
     }
 
@@ -66,6 +73,7 @@ public abstract class ServiceCommandHandler<TE, TS> : ExecutableCommandHandlerBu
             services.AddTransient<CsprojWriter>();
             services.AddTransient<NugetService>();
             services.AddTransient<VersionCrossChecker>();
+            services.AddTransient<MajorBumpLicenseGuard>();
             services.Configure<AppSettings>(options =>
             {
                 options.AllowCross = allowCross;

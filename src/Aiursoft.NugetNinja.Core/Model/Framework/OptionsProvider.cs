@@ -58,4 +58,16 @@ public static class OptionsProvider
         {
             Description = "Allow using NuGet package versions for different Microsoft runtime versions. For example, when using runtime 6.0, it will avoid upgrading packages to 7.0." // 规则 2
         };
+
+    public static readonly Option<string> S360EndpointOption =
+        new(name: "--s360-endpoint")
+        {
+            Description = "Optional S360 server endpoint (e.g. https://s360.aiursoft.com) to pre-check major NuGet upgrades via /api/artifacts/assess."
+        };
+
+    public static readonly Option<string> S360ApiKeyOption =
+        new(name: "--s360-key")
+        {
+            Description = "Optional S360 API key sent as X-S360-Key when pre-checking major NuGet upgrades."
+        };
 }

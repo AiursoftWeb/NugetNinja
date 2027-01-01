@@ -718,6 +718,7 @@ public class PluginDetectorTests
         services.AddTransient<NugetService>();
         services.AddTransient<ProjectsEnumerator>();
         services.AddTransient<TransitiveSecurityOverrideService>();
+        services.AddTransient<MajorBumpLicenseGuard>();
         services.AddTransient<NpmPackageUpgradeDetector>();
         services.AddTransient<PackageReferenceUpgradeDetector>();
         return services.BuildServiceProvider();
@@ -816,6 +817,7 @@ public class PluginDetectorTests
                 <?xml version="1.0" encoding="utf-8"?>
                 <package>
                   <metadata>
+                    <license type="expression">Apache-2.0</license>
                     <dependencies>{dependencies}</dependencies>
                   </metadata>
                 </package>
@@ -953,6 +955,7 @@ public class PluginDetectorTests
                 <?xml version="1.0" encoding="utf-8"?>
                 <package>
                   <metadata>
+                    <license type="expression">Apache-2.0</license>
                     <dependencies>{dependencies}</dependencies>
                   </metadata>
                 </package>

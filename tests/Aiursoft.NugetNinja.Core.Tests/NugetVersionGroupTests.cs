@@ -178,8 +178,8 @@ public class NugetVersionGroupTests
                 _ when independentIndex => """{"versions":["1.0.0","2.0.0"]}""",
                 "/packages/sample.managed/index.json" => """{"versions":["1.0.0","2.0.0","3.0.0"]}""",
                 _ when freeze && path.StartsWith("/packages/sample.managed/", StringComparison.Ordinal) =>
-                    """<package><metadata><dependencies><dependency id="Sample.Native" version="0.9.0" /></dependencies></metadata></package>""",
-                _ => "<package><metadata><dependencies /></metadata></package>"
+                    """<package><metadata><license type="expression">MIT</license><dependencies><dependency id="Sample.Native" version="0.9.0" /></dependencies></metadata></package>""",
+                _ => """<package><metadata><license type="expression">MIT</license><dependencies /></metadata></package>"""
             };
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
