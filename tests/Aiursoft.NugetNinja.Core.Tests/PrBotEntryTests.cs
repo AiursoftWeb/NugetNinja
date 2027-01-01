@@ -290,6 +290,11 @@ public class PrBotEntryTests
         var secOverride = new TransitiveSecurityOverrideService(
             NullLogger<TransitiveSecurityOverrideService>.Instance, nuget, enumerator);
         var npmDetector = new NpmPackageUpgradeDetector();
+        var licenseGuard = new MajorBumpLicenseGuard(
+            NullLogger<MajorBumpLicenseGuard>.Instance,
+            nuget,
+            httpClient,
+            Options.Create(new AppSettings { CustomNugetServer = "https://fake.nuget.test/v3/index.json" }));
         var allOfficials = new RunAllOfficialPluginsService(
             NullLogger<RunAllOfficialPluginsService>.Instance,
             extractor,
@@ -297,7 +302,7 @@ public class PrBotEntryTests
             new MissingPropertyDetector(new ProjectTypeDetector(NullLogger<ProjectTypeDetector>.Instance), NullLogger<MissingPropertyDetector>.Instance),
             new DuplicatePropertyDetector(NullLogger<DuplicatePropertyDetector>.Instance),
             new DeprecatedPackageDetector(NullLogger<DeprecatedPackageDetector>.Instance, nuget),
-            new PackageReferenceUpgradeDetector(NullLogger<PackageReferenceUpgradeDetector>.Instance, nuget, secOverride, npmDetector),
+            new PackageReferenceUpgradeDetector(NullLogger<PackageReferenceUpgradeDetector>.Instance, nuget, secOverride, npmDetector, licenseGuard),
             new UselessPackageReferenceDetector(NullLogger<UselessPackageReferenceDetector>.Instance, nuget, enumerator, secOverride),
             new UselessProjectReferenceDetector(enumerator),
             new ExpectFilesDetector(httpClient, NullLogger<ExpectFilesDetector>.Instance, httpClient));

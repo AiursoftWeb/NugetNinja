@@ -28,6 +28,8 @@ return await new NestedCommandApp()
     .WithGlobalOptions(OptionsProvider.NpmRegistryOption)
     .WithGlobalOptions(OptionsProvider.PatTokenOption)
     .WithGlobalOptions(OptionsProvider.AllowPackageVersionCrossMicrosoftRuntime)
+    .WithGlobalOptions(OptionsProvider.S360EndpointOption)
+    .WithGlobalOptions(OptionsProvider.S360ApiKeyOption)
     .RunAsync(args);
     
 

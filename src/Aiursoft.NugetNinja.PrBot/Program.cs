@@ -57,6 +57,8 @@ static IHostBuilder CreateHostBuilder(string[] args)
                 var botOptions = context.Configuration.GetSection("PrBot").Get<PrBotOptions>() ?? new PrBotOptions();
                 options.CustomNugetServer = botOptions.NugetServer;
                 options.NpmRegistry = botOptions.NpmRegistry;
+                options.S360Endpoint = botOptions.S360Endpoint;
+                options.S360ApiKey = botOptions.S360ApiKey;
             });
             services.AddGitRunner();
 
@@ -97,6 +99,7 @@ static IHostBuilder CreateHostBuilder(string[] args)
             services.AddTransient<TokenManagementService>();
             services.AddTransient<NugetService>();
             services.AddTransient<VersionCrossChecker>();
+            services.AddTransient<MajorBumpLicenseGuard>();
             new StartUp().ConfigureServices(services);
             services.AddTransient<RunAllOfficialPluginsService>();
             services.AddTransient<Entry>();

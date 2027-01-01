@@ -1,6 +1,7 @@
 ﻿using System.IO.Compression;
 using System.Net;
 using System.Text.Json;
+using System.Xml.Linq;
 using Aiursoft.Canon;
 using Aiursoft.NugetNinja.Core.Model.Framework;
 using Aiursoft.NugetNinja.Core.Model.Workspace;
@@ -47,6 +48,8 @@ public class NugetService
             _customNugetServer = optionsValue.CustomNugetServer;
         }
     }
+
+    public string EffectiveNugetServer => _customNugetServer;
 
     public async Task<NugetVersion> GetLatestVersion(string packageName, string[] runtimes)
     {
@@ -102,6 +105,12 @@ public class NugetService
     {
         return _cacheService.RunWithCache($"nuget-package-{_customNugetServer}-{package.Name}-dependencies-{package.Version}-cache",
             () => GetPackageDependenciesFromNuget(package));
+    }
+
+    public Task<NugetPackageLicenseInfo> GetPackageLicenseInfo(Package package)
+    {
+        return _cacheService.RunWithCache($"nuget-package-{_customNugetServer}-{package.Name}-license-{package.Version}-cache",
+            () => GetPackageLicenseInfoFromNuget(package));
     }
 
     /// <summary>
@@ -330,6 +339,49 @@ public class NugetService
             .DistinctBy(p => p.Name)
             .ToArray();
         return packageReferences;
+    }
+
+    private async Task<NugetPackageLicenseInfo> GetPackageLicenseInfoFromNuget(Package package)
+    {
+        var apiEndpoint = await GetApiEndpoint() ?? throw new InvalidOperationException("Can NOT locate a valid nuget API endpoint!");
+        var normalizedId = package.Name.ToLowerInvariant();
+        var normalizedVersion = package.Version.ToString().ToLowerInvariant();
+        var requestUrl = $"{apiEndpoint.PackageBaseAddress.TrimEnd('/')}/{normalizedId}/{normalizedVersion}/{normalizedId}.nuspec";
+        var nuspec = await HttpGetString(requestUrl, _patToken);
+        return ParseLicenseFromNuspec(nuspec);
+    }
+
+    internal static NugetPackageLicenseInfo ParseLicenseFromNuspec(string nuspecXml)
+    {
+        var document = XDocument.Parse(nuspecXml);
+        var metadata = document.Root?.Elements().FirstOrDefault(e => e.Name.LocalName == "metadata")
+                       ?? throw new InvalidDataException("The .nuspec document does not contain a <metadata> element.");
+
+        var licenseElement = metadata.Elements().FirstOrDefault(e => e.Name.LocalName == "license");
+        if (licenseElement != null)
+        {
+            var licenseType = licenseElement.Attribute("type")?.Value.Trim() ?? string.Empty;
+            var rawValue = licenseElement.Value.Trim();
+            if (string.Equals(licenseType, "expression", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(rawValue))
+            {
+                var normalized = string.Join(' ', rawValue.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+                return new NugetPackageLicenseInfo(NugetLicenseKind.Expression, normalized);
+            }
+
+            if (!string.IsNullOrWhiteSpace(rawValue))
+            {
+                return new NugetPackageLicenseInfo(NugetLicenseKind.File, rawValue);
+            }
+        }
+
+        var licenseUrl = metadata.Elements().FirstOrDefault(e => e.Name.LocalName == "licenseUrl")?.Value.Trim();
+        if (!string.IsNullOrWhiteSpace(licenseUrl))
+        {
+            return new NugetPackageLicenseInfo(NugetLicenseKind.LegacyUrl, licenseUrl);
+        }
+
+        return new NugetPackageLicenseInfo(NugetLicenseKind.None, string.Empty);
     }
 
     private async Task<T> HttpGetJson<T>(string url, string patToken)
